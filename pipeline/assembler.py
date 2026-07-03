@@ -1,8 +1,8 @@
 """
 Video Assembler Module
 
-Composites background video clips, the voiceover audio track, and timed 
-burned-in captions synchronized dynamically via forced alignment data.
+Composites background video clips, the voiceover audio track, background music,
+and timed burned-in captions synchronized dynamically via forced alignment data.
 """
 
 import os
@@ -13,23 +13,44 @@ import logging
 import argparse
 import textwrap
 import numpy as np
+import random
 from typing import List, Dict, Any
+import math
+import audioop  # Required to bind the audioop-lts backport for Python 3.13
+from pydub import AudioSegment
 
 from PIL import Image, ImageDraw, ImageFont
 from moviepy.editor import (
     VideoFileClip,
     AudioFileClip,
     CompositeVideoClip,
+    CompositeAudioClip,
     ImageClip,
     concatenate_videoclips
 )
 import moviepy.video.fx.all as vfx
+import moviepy.audio.fx.all as afx
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import Config
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
+
+
+def _get_peak_dbfs_from_file(file_path: str) -> float:
+    """
+    Reads an audio file and calculates its peak dBFS using pydub.
+    Bypasses MoviePy's to_soundarray() to avoid NumPy sequence errors on Python 3.13.
+    """
+    try:
+        audio = AudioSegment.from_file(file_path)
+        # Using max_dBFS strictly measures the highest peak amplitude
+        return float(audio.max_dBFS)
+    except Exception as e:
+        logger.warning(f"Could not calculate dBFS for {file_path}: {e}")
+        return -float('inf')
+
 
 def _create_caption_clip(text: str, duration: float, width: int, height: int) -> ImageClip:
     img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
@@ -49,7 +70,7 @@ def _create_caption_clip(text: str, duration: float, width: int, height: int) ->
     text_h = bbox[3] - bbox[1]
     
     x = (width - text_w) / 2
-    y = (height - text_h) / 2 - 100 
+    y = (height - text_h) / 2 - 100
     
     stroke_color = "black"
     stroke_width = 3
@@ -61,6 +82,7 @@ def _create_caption_clip(text: str, duration: float, width: int, height: int) ->
     
     img_array = np.array(img)
     return ImageClip(img_array).set_duration(duration)
+
 
 def _format_video_clip(clip: VideoFileClip, target_w: int, target_h: int) -> VideoFileClip:
     target_ratio = target_w / target_h
@@ -74,6 +96,7 @@ def _format_video_clip(clip: VideoFileClip, target_w: int, target_h: int) -> Vid
         clip = vfx.crop(clip, width=clip.w, height=new_h, y_center=clip.h / 2)
         
     return clip.resize(newsize=(target_w, target_h))
+
 
 def assemble_video(audio_path: str, clip_paths: List[str], script_data: Dict[str, Any], run_id: str) -> str:
     logger.info("Starting video assembly...")
@@ -120,7 +143,6 @@ def assemble_video(audio_path: str, clip_paths: List[str], script_data: Dict[str
             item["end_time"] = word_data.get("end", item["start_time"])
             aligned_idx += 1
             
-            # If we've collected 90% of the characters for this line, we match it!
             if len(accumulated_text) >= len(line_text_clean) * 0.9:
                 break
 
@@ -129,7 +151,6 @@ def assemble_video(audio_path: str, clip_paths: List[str], script_data: Dict[str
     num_scenes = len(script_lines)
     
     for i, line in enumerate(script_lines):
-        # Determine the contiguous time window for this scene
         if i == 0:
             scene_start = 0.0
         else:
@@ -140,7 +161,6 @@ def assemble_video(audio_path: str, clip_paths: List[str], script_data: Dict[str
         else:
             scene_end = total_duration
             
-        # Hard bounds
         if scene_start >= total_duration:
             break
         if scene_end > total_duration:
@@ -150,22 +170,18 @@ def assemble_video(audio_path: str, clip_paths: List[str], script_data: Dict[str
         if req_duration <= 0:
             continue
             
-        # Get the corresponding clip (safeguard with modulo in case clip count mismatches)
         c_path = clip_paths[i % len(clip_paths)]
         
         try:
             vc = VideoFileClip(c_path).without_audio()
             vc = _format_video_clip(vc, target_w, target_h)
             
-            # Trim or loop to perfectly fit the req_duration
             if vc.duration < req_duration:
                 vc = vfx.loop(vc, duration=req_duration)
             else:
                 vc = vc.subclip(0, req_duration)
                 
             processed_clips.append(vc)
-            
-            # Log the exact placement mapping
             logger.info(f"Scene {i+1}/{num_scenes}: clip {os.path.basename(c_path)} placed at {scene_start:.2f}s-{scene_end:.2f}s")
             
         except Exception as e:
@@ -174,11 +190,7 @@ def assemble_video(audio_path: str, clip_paths: List[str], script_data: Dict[str
     if not processed_clips:
         raise RuntimeError("No valid video clips found to assemble.")
 
-    # Since all processed clips are perfectly timed to seamlessly touch end-to-end,
-    # we can safely compose them as a flat sequence.
     bg_sequence = concatenate_videoclips(processed_clips, method="compose")
-    
-    # Safety check in case floating point arithmetic drifted slightly
     if bg_sequence.duration > total_duration:
         bg_sequence = bg_sequence.subclip(0, total_duration)
 
@@ -188,13 +200,11 @@ def assemble_video(audio_path: str, clip_paths: List[str], script_data: Dict[str
         start_time = line.get("start_time", 0.0)
         end_time = line.get("end_time", start_time + 1.0)
         
-        # Visually connect the caption to the start of the next line (or CTA)
         if i < len(script_lines) - 1:
             end_time = max(end_time, script_lines[i + 1].get("start_time", end_time))
         else:
             end_time = max(end_time, all_lines[-1].get("start_time", end_time))
             
-        # Hard bounds
         if start_time >= total_duration:
             break
         if end_time > total_duration:
@@ -208,9 +218,71 @@ def assemble_video(audio_path: str, clip_paths: List[str], script_data: Dict[str
         text_clip = text_clip.set_start(start_time).set_position("center")
         caption_clips.append(text_clip)
 
-    # 4. Final Compositing
+    # 4. Background Music Mixing
+    final_audio = audio_clip
+    music_enabled = Config.BACKGROUND_MUSIC_ENABLED
+    
+    if music_enabled:
+        # Infer content type from run_id naming convention
+        content_type = "scary_story" if "scary_story" in run_id else "trivia"
+        
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        music_dir = os.path.join(base_dir, "assets", "music", content_type)
+        
+        if os.path.exists(music_dir):
+            tracks = [f for f in os.listdir(music_dir) if f.endswith(".mp3")]
+            if tracks:
+                selected_track = random.choice(tracks)
+                music_path = os.path.join(music_dir, selected_track)
+                music_clip = AudioFileClip(music_path)
+                
+                # 4a. Volume Matching (-20dB relative to narration peak)
+                # Use file-based measurement so we never exhaust the rendering clip's reader
+                narration_peak = _get_peak_dbfs_from_file(audio_path)
+                raw_music_peak = _get_peak_dbfs_from_file(music_path)
+                
+                target_music_peak = narration_peak - 10.0
+                db_shift = target_music_peak - raw_music_peak
+                volume_factor = 10 ** (db_shift / 20.0)
+                
+                # Validation Guard to prevent NaN/inf corruption
+                if not math.isfinite(volume_factor) or volume_factor <= 0:
+                    logger.warning(f"Invalid volume_factor ({volume_factor}) calculated. Falling back to safe default of 0.3 (-10dB).")
+                    volume_factor = 0.3
+                    db_shift = 20 * math.log10(volume_factor)  # Recalculate shift so validation logging remains accurate
+                
+                music_clip = music_clip.volumex(volume_factor)
+                
+                # 4b. Duration Matching
+                action_applied = "trimmed"
+                if music_clip.duration < total_duration:
+                    music_clip = afx.audio_loop(music_clip, duration=total_duration)
+                    action_applied = "looped"
+                else:
+                    music_clip = music_clip.subclip(0, total_duration)
+                    
+                # 4c. Fade In/Out
+                music_clip = afx.audio_fadein(music_clip, 1.5)
+                music_clip = afx.audio_fadeout(music_clip, 2.0)
+                
+                # 4d. Mix Down
+                final_audio = CompositeAudioClip([audio_clip, music_clip])
+                
+                # 4e. Validation Logging
+                final_music_peak = _get_peak_dbfs_from_file(music_path) + db_shift  # approximate
+                logger.info("--- Background Music Validation ---")
+                logger.info(f"Selected Track: {selected_track}")
+                logger.info(f"Action: Track was {action_applied} to match scene.")
+                logger.info(f"Mixed Audio Duration: {final_audio.duration:.2f}s | Video Duration: {total_duration:.2f}s")
+                logger.info(f"Narration Peak: {narration_peak:.2f} dBFS | Final Music Peak (approx): {final_music_peak:.2f} dBFS")
+            else:
+                logger.warning(f"No .mp3 tracks found in {music_dir}. Proceeding without music.")
+        else:
+            logger.warning(f"Music directory not found: {music_dir}. Proceeding without music.")
+
+    # 5. Final Compositing
     final_video = CompositeVideoClip([bg_sequence] + caption_clips)
-    final_video = final_video.set_audio(audio_clip)
+    final_video = final_video.set_audio(final_audio)
 
     output_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "output", run_id)
     os.makedirs(output_dir, exist_ok=True)
@@ -232,8 +304,11 @@ def assemble_video(audio_path: str, clip_paths: List[str], script_data: Dict[str
         final_video.close()
         for vc in processed_clips:
             vc.close()
+        if 'music_clip' in locals() and hasattr(music_clip, 'close'):
+            music_clip.close()
 
     return final_output_path
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

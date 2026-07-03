@@ -28,8 +28,8 @@ class Config:
     ELEVENLABS_VOICE_ID: str = os.getenv("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")
     
     # --- Video/Assembly Settings ---
-    # Default fallback duration if script doesn't specify one
-    VIDEO_TARGET_DURATION: int = int(os.getenv("VIDEO_TARGET_DURATION", "60"))
+    # Default fallback duration bumped to 75 seconds to ensure monetization eligibility
+    VIDEO_TARGET_DURATION: int = int(os.getenv("VIDEO_TARGET_DURATION", "75"))
     VIDEO_WIDTH: int = int(os.getenv("VIDEO_WIDTH", "1080"))
     VIDEO_HEIGHT: int = int(os.getenv("VIDEO_HEIGHT", "1920"))
     VIDEO_FPS: int = int(os.getenv("VIDEO_FPS", "30"))
@@ -38,6 +38,9 @@ class Config:
     CAPTION_FONT: str = os.getenv("CAPTION_FONT", "Arial-Bold")
     CAPTION_FONT_SIZE: int = int(os.getenv("CAPTION_FONT_SIZE", "70"))
     CAPTION_COLOR: str = os.getenv("CAPTION_COLOR", "white")
+
+    # --- Background Music Settings ---
+    BACKGROUND_MUSIC_ENABLED: bool = os.getenv("BACKGROUND_MUSIC_ENABLED", "true").lower() == "true"
 
     @classmethod
     def validate(cls) -> None:

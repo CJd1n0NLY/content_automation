@@ -3,6 +3,7 @@ Script Generator Module
 
 Uses the Gemini API to generate structured short-form video scripts.
 Supports multiple content styles ("trivia" or "scary_story").
+Scripts are intentionally paced to exceed 60 seconds for monetization.
 """
 
 import os
@@ -60,18 +61,21 @@ def generate_script(topic: str, run_id: str, content_type: str = "trivia") -> Di
     client = genai.Client(api_key=Config.GEMINI_API_KEY)
     schema_str = json.dumps(VideoScript.model_json_schema(), indent=2)
 
+    # Added explicit length requirements to guarantee monetization eligibility
     if content_type == "scary_story":
         tone_instruction = (
             "TONE: Slow-build tension, atmospheric pacing, second-person or first-person narration. "
+            "LENGTH: The script MUST contain 160-190 words to ensure the final spoken audio exceeds 65 seconds. "
             "HOOK: Must plant unease immediately. "
-            "CTA: NO punchline CTA. End abruptly on an unresolved, creepy beat. "
+            "CTA: Ask a polarizing or unanswerable question to drive comments. End abruptly on a creepy beat. "
             "KEYWORDS: Dark, foggy, abandoned, night-time, eerie, unsettling footage."
         )
     else:
         tone_instruction = (
             "TONE: Fast, punchy, modern internet tone (Gen-Z energy). "
+            "LENGTH: The script MUST contain 180-210 words to ensure the final spoken audio exceeds 65 seconds. "
             "HOOK: Pattern-interrupt (e.g., 'You've been doing X wrong your whole life'). "
-            "CTA: Playful, engaging call to action to like/subscribe. "
+            "CTA: Ask a polarizing or unanswerable question to drive comments. "
             "KEYWORDS: Bright, fast, everyday objects, dynamic, colorful footage."
         )
 
